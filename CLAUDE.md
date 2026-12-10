@@ -76,7 +76,8 @@ src/
     ClientGenerator.php   interface -> PHP source of the implementation (nette/php-generator)
     ClassNamer.php        interface FQCN -> generated FQCN
   Loader/
-    ClassLoader.php       interface: load(string $class, string $code): void
+    ClassLoader.php       interface: load(string $class, string $interface, Closure(): string $source): void
+                          (lazy source: a fresh file cache skips generation entirely)
     EvalLoader.php
     FileCacheLoader.php   one file per class, atomic write (tmp + rename), regenerates when
                           the interface file is newer than the cached file
@@ -96,6 +97,8 @@ src/
     HttpException.php             abstract, holds request + response
     ClientException.php (4xx), ServerException.php (5xx)
     DecodingFailed.php
+    InvalidArgument.php           bad runtime value (array to #[Path], unencodable body...)
+    LoadingFailed.php             cache dir not writable, loader did not define the class
   ClientFactory.php       entry point, see below
 ```
 
@@ -186,6 +189,32 @@ Fail early, at generation time, with messages naming `Interface::method()` and t
 - more than one `#[Body]`, or `#[Body]` on GET/HEAD
 - union / intersection return types (except `T|null`)
 - static methods on the interface
+
+## Current status
+
+M1 and M2 are written (src/, tests/, README, CI) but **have never been run**: the first
+session had no Packagist access, so there is no vendor/. Every file passes `php -l`, and
+MetadataReader / RequestBuilder / JsonResponseDecoder were exercised with stubs. Generator,
+loaders, Invoker, ClientFactory and the Valinor adapter are unexecuted.
+
+Next agent, first task: `composer install && composer check`, then fix what breaks. These
+library APIs were written from memory, check them against vendor/ first:
+- nette/php-generator: `Method::from()`, `setAttributes([])` on methods and parameters,
+  `setAbstract(false)`, `addPromotedParameter()->setPrivate()->setReadOnly()->setType()`,
+  `PsrPrinter::printNamespace()`
+- Valinor: `MapperBuilder::allowSuperfluousKeys()->mapper()`, `TreeMapper::map()`,
+  `MappingError`, and `supportDateFormats()` mentioned in the README
+
+Deliberate choices beyond the spec above: psr/container is not required until M3; extra
+validations (path must start with `/`, `#[Path]` not nullable, a placeholder bound once,
+one Postino attribute per parameter, non-empty `#[Returns]`); `never` handled like `void`;
+null `#[Body]` sends no body; generated source declares strict_types; ClassNamer takes a
+namespace prefix (tests isolate namespaces); the factory detects generated-name collisions
+(`Foo` vs `FooInterface`); the Valinor decoder ignores superfluous keys by default.
+
+Known limitations: `#[Returns]` needs fully-qualified class names; FileCacheLoader only
+checks the interface file's mtime (not parent interfaces, not Postino upgrades); query
+arrays use PHP bracket style.
 
 ## Milestones
 
