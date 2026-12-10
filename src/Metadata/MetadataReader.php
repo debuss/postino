@@ -5,11 +5,19 @@ declare(strict_types=1);
 namespace Postino\Metadata;
 
 use Postino\Attribute\Body;
+use Postino\Attribute\Field;
+use Postino\Attribute\FormUrlEncoded;
+use Postino\Attribute\HeaderMap;
 use Postino\Attribute\Headers;
+use Postino\Attribute\HttpClient;
 use Postino\Attribute\HttpMethod;
+use Postino\Attribute\Multipart;
 use Postino\Attribute\Param;
+use Postino\Attribute\Part;
 use Postino\Attribute\Path;
+use Postino\Attribute\QueryMap;
 use Postino\Attribute\Returns;
+use Postino\Codec\ErrorDecoder;
 use Postino\Exception\InvalidClientDefinition;
 use Psr\Http\Message\ResponseInterface;
 use ReflectionAttribute;
@@ -17,6 +25,8 @@ use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionParameter;
+use ReflectionType;
+use ReflectionUnionType;
 
 /**
  * Reads a client interface through Reflection and validates it.
@@ -51,11 +61,46 @@ final class MetadataReader
             $methods[$method->getName()] = $this->readMethod($class->getName(), $method);
         }
 
+        [$baseUrl, $errorDecoder] = $this->readHttpClient($class);
+
         return new ClientMetadata(
             $class->getName(),
             $this->readHeaders($class->getAttributes(Headers::class)),
             $methods,
+            $baseUrl,
+            $errorDecoder,
         );
+    }
+
+    /**
+     * @param ReflectionClass<object> $class
+     *
+     * @return array{string|null, class-string<ErrorDecoder>|null}
+     */
+    private function readHttpClient(ReflectionClass $class): array
+    {
+        $attributes = $class->getAttributes(HttpClient::class);
+        if ($attributes === []) {
+            return [null, null];
+        }
+
+        $httpClient = $attributes[0]->newInstance();
+        $baseUrl = $httpClient->baseUrl;
+        if ($baseUrl !== null && trim($baseUrl) === '') {
+            throw new InvalidClientDefinition(sprintf('%s: #[HttpClient] has an empty base URL.', $class->getName()));
+        }
+
+        $errorDecoder = $httpClient->errorDecoder;
+        if ($errorDecoder !== null && !is_subclass_of($errorDecoder, ErrorDecoder::class)) {
+            throw new InvalidClientDefinition(sprintf(
+                '%s: the error decoder %s of #[HttpClient] is not a class implementing %s.',
+                $class->getName(),
+                $errorDecoder,
+                ErrorDecoder::class,
+            ));
+        }
+
+        return [$baseUrl, $errorDecoder];
     }
 
     /**
@@ -84,9 +129,25 @@ final class MetadataReader
             throw new InvalidClientDefinition(sprintf('%s: the path "%s" must start with "/".', $where, $http->path));
         }
 
+        $formUrlEncoded = $method->getAttributes(FormUrlEncoded::class) !== [];
+        $multipart = $method->getAttributes(Multipart::class) !== [];
+        if ($formUrlEncoded && $multipart) {
+            throw new InvalidClientDefinition(sprintf('%s cannot be both #[FormUrlEncoded] and #[Multipart].', $where));
+        }
+        if (($formUrlEncoded || $multipart) && ($verb === 'GET' || $verb === 'HEAD')) {
+            throw new InvalidClientDefinition(sprintf(
+                '%s: #[%s] is not allowed on a %s request.',
+                $where,
+                $formUrlEncoded ? 'FormUrlEncoded' : 'Multipart',
+                $verb,
+            ));
+        }
+
         $params = [];
         $pathNames = [];
         $hasBody = false;
+        $hasFields = false;
+        $hasParts = false;
         foreach ($method->getParameters() as $parameter) {
             $param = $this->readParameter($where, $parameter);
 
@@ -118,10 +179,42 @@ final class MetadataReader
                         $verb,
                     ));
                 }
+                if ($formUrlEncoded || $multipart) {
+                    throw new InvalidClientDefinition(sprintf(
+                        '%s: parameter $%s: #[Body] is not allowed on a #[%s] method.',
+                        $where,
+                        $parameter->getName(),
+                        $formUrlEncoded ? 'FormUrlEncoded' : 'Multipart',
+                    ));
+                }
                 $hasBody = true;
             }
 
+            if ($param->kind === Field::class && !$formUrlEncoded) {
+                throw new InvalidClientDefinition(sprintf(
+                    '%s: parameter $%s is a #[Field], the method needs #[FormUrlEncoded].',
+                    $where,
+                    $parameter->getName(),
+                ));
+            }
+            if ($param->kind === Part::class && !$multipart) {
+                throw new InvalidClientDefinition(sprintf(
+                    '%s: parameter $%s is a #[Part], the method needs #[Multipart].',
+                    $where,
+                    $parameter->getName(),
+                ));
+            }
+            $hasFields = $hasFields || $param->kind === Field::class;
+            $hasParts = $hasParts || $param->kind === Part::class;
+
             $params[$param->position] = $param;
+        }
+
+        if ($formUrlEncoded && !$hasFields) {
+            throw new InvalidClientDefinition(sprintf('%s is #[FormUrlEncoded] but has no #[Field] parameter.', $where));
+        }
+        if ($multipart && !$hasParts) {
+            throw new InvalidClientDefinition(sprintf('%s is #[Multipart] but has no #[Part] parameter.', $where));
         }
 
         preg_match_all(self::PLACEHOLDER, $http->path, $matches);
@@ -159,6 +252,8 @@ final class MetadataReader
             $this->readHeaders($method->getAttributes(Headers::class)),
             $returnType,
             $nullable,
+            $formUrlEncoded,
+            $multipart,
         );
     }
 
@@ -167,7 +262,7 @@ final class MetadataReader
         $attributes = $parameter->getAttributes(Param::class, ReflectionAttribute::IS_INSTANCEOF);
         if (count($attributes) !== 1) {
             throw new InvalidClientDefinition(sprintf(
-                '%s: parameter $%s must have exactly one of #[Path], #[Query], #[Header] or #[Body], %d found.',
+                '%s: parameter $%s must have exactly one Postino parameter attribute (#[Path], #[Query], #[Header], #[Body]...), %d found.',
                 $where,
                 $parameter->getName(),
                 count($attributes),
@@ -193,7 +288,42 @@ final class MetadataReader
             ));
         }
 
-        return new ParamMetadata($attribute::class, $name, $parameter->getPosition(), $parameter->allowsNull());
+        if (($attribute instanceof QueryMap || $attribute instanceof HeaderMap) && !self::acceptsArray($type)) {
+            throw new InvalidClientDefinition(sprintf(
+                '%s: parameter $%s is a #[%s] and must accept an array.',
+                $where,
+                $parameter->getName(),
+                $attribute instanceof QueryMap ? 'QueryMap' : 'HeaderMap',
+            ));
+        }
+
+        return new ParamMetadata(
+            $attribute::class,
+            $name,
+            $parameter->getPosition(),
+            $parameter->allowsNull(),
+            $attribute instanceof Part ? $attribute->filename : null,
+            $attribute instanceof Part ? $attribute->contentType : null,
+        );
+    }
+
+    /**
+     * Whether an array can be given: no type, mixed, array or iterable (nullable or in a union).
+     */
+    private static function acceptsArray(?ReflectionType $type): bool
+    {
+        if ($type === null) {
+            return true;
+        }
+
+        $types = $type instanceof ReflectionUnionType ? $type->getTypes() : [$type];
+        foreach ($types as $single) {
+            if ($single instanceof ReflectionNamedType && in_array($single->getName(), ['array', 'iterable', 'mixed'], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

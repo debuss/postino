@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Postino;
 
 use Postino\Codec\BodyEncoder;
+use Postino\Codec\DefaultErrorDecoder;
+use Postino\Codec\ErrorDecoder;
 use Postino\Codec\JsonBodyEncoder;
 use Postino\Codec\JsonResponseDecoder;
 use Postino\Codec\ResponseDecoder;
@@ -29,6 +31,7 @@ use Psr\Http\Message\StreamFactoryInterface;
 final class ClientFactory
 {
     private readonly ResponseDecoder $decoder;
+    private readonly ErrorDecoder $errorDecoder;
     private readonly ClassLoader $loader;
     private readonly MetadataReader $reader;
     private readonly ClientGenerator $generator;
@@ -46,8 +49,10 @@ final class ClientFactory
         ?ClassLoader $loader = null,
         ?MetadataReader $reader = null,
         ?ClientGenerator $generator = null,
+        ?ErrorDecoder $errorDecoder = null,
     ) {
         $this->decoder = $decoder ?? new JsonResponseDecoder();
+        $this->errorDecoder = $errorDecoder ?? new DefaultErrorDecoder();
         $this->loader = $loader ?? new EvalLoader();
         $this->reader = $reader ?? new MetadataReader();
         $this->generator = $generator ?? new ClientGenerator();
@@ -57,31 +62,43 @@ final class ClientFactory
     /**
      * @template T of object
      *
-     * @param class-string<T>       $interface the client interface
-     * @param string                $baseUrl   e.g. "https://api.github.com"; method paths are appended to it
-     * @param array<string, string> $headers   sent with every request (lowest precedence)
+     * @param class-string<T>       $interface    the client interface
+     * @param string|null           $baseUrl      e.g. "https://api.github.com"; method paths are appended to it.
+     *                                            Defaults to the base URL of #[HttpClient]
+     * @param array<string, string> $headers      sent with every request (lowest precedence)
+     * @param ErrorDecoder|null     $errorDecoder the error decoder of this client. Defaults to the one of
+     *                                            #[HttpClient] (created without arguments), then of the factory
      *
      * @return T
      *
-     * @throws InvalidClientDefinition when $interface is not a valid client interface
+     * @throws InvalidClientDefinition when $interface is not a valid client interface, or has no base URL
      * @throws LoadingFailed           when the generated class cannot be loaded
      */
-    public function create(string $interface, string $baseUrl, array $headers = []): object
-    {
+    public function create(
+        string $interface,
+        ?string $baseUrl = null,
+        array $headers = [],
+        ?ErrorDecoder $errorDecoder = null,
+    ): object {
         $metadata = $this->metadata[$interface] ??= $this->reader->read($interface);
         $class = $this->generator->className($interface);
 
-        if (!class_exists($class, false)) {
+        // With autoloading: the classes generated at build time (vendor/bin/postino generate) are in the classmap.
+        if (!class_exists($class)) {
             $this->load($class, $interface);
         }
 
         $client = new $class(new Invoker(
             $metadata,
-            $baseUrl,
+            $baseUrl ?? $metadata->baseUrl ?? throw new InvalidClientDefinition(sprintf(
+                '%s has no base URL: give one to create(), or add #[HttpClient(baseUrl: ...)] to the interface.',
+                $interface,
+            )),
             $headers,
             $this->requestBuilder,
             $this->httpClient,
             $this->decoder,
+            $errorDecoder ?? ($metadata->errorDecoder === null ? $this->errorDecoder : new ($metadata->errorDecoder)()),
         ));
 
         if (!$client instanceof $interface) {

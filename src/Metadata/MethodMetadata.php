@@ -16,6 +16,8 @@ final readonly class MethodMetadata
      *                                              otherwise the declared return type ("?Foo" when nullable),
      *                                              "void" or "never", "mixed" when undeclared
      * @param bool                      $nullable   whether the declared return type accepts null
+     * @param bool                      $formUrlEncoded #[FormUrlEncoded]: the #[Field] parameters are the body
+     * @param bool                      $multipart  #[Multipart]: the #[Part] parameters are the body
      */
     public function __construct(
         public string $name,
@@ -25,5 +27,7 @@ final readonly class MethodMetadata
         public array $headers,
         public string $returnType,
         public bool $nullable,
+        public bool $formUrlEncoded = false,
+        public bool $multipart = false,
     ) {}
 }

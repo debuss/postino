@@ -8,13 +8,20 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Postino\Attribute\Body;
+use Postino\Attribute\Field;
 use Postino\Attribute\Header;
+use Postino\Attribute\HeaderMap;
+use Postino\Attribute\Part;
 use Postino\Attribute\Path;
 use Postino\Attribute\Query;
+use Postino\Attribute\QueryMap;
 use Postino\Exception\InvalidClientDefinition;
 use Postino\Metadata\MetadataReader;
 use Postino\Metadata\ParamMetadata;
+use Postino\Tests\Fixtures\Configured\ConfiguredClientInterface;
+use Postino\Tests\Fixtures\Configured\NotFoundErrorDecoder;
 use Postino\Tests\Fixtures\Dto\RepoDto;
+use Postino\Tests\Fixtures\FormsClientInterface;
 use Postino\Tests\Fixtures\GithubClientInterface;
 use Postino\Tests\Fixtures\InheritingClientInterface;
 use Postino\Tests\Fixtures\Invalid;
@@ -180,11 +187,11 @@ final class MetadataReaderTest extends TestCase
         ];
         yield 'parameter without attribute' => [
             Invalid\ParamWithoutAttributeInterface::class,
-            Invalid\ParamWithoutAttributeInterface::class . '::users(): parameter $filter must have exactly one of #[Path], #[Query], #[Header] or #[Body], 0 found.',
+            Invalid\ParamWithoutAttributeInterface::class . '::users(): parameter $filter must have exactly one Postino parameter attribute (#[Path], #[Query], #[Header], #[Body]...), 0 found.',
         ];
         yield 'parameter with two attributes' => [
             Invalid\TwoParamAttributesInterface::class,
-            Invalid\TwoParamAttributesInterface::class . '::users(): parameter $filter must have exactly one of #[Path], #[Query], #[Header] or #[Body], 2 found.',
+            Invalid\TwoParamAttributesInterface::class . '::users(): parameter $filter must have exactly one Postino parameter attribute (#[Path], #[Query], #[Header], #[Body]...), 2 found.',
         ];
         yield 'placeholder without #[Path]' => [
             Invalid\UnknownPlaceholderInterface::class,
@@ -238,6 +245,79 @@ final class MetadataReaderTest extends TestCase
             Invalid\EmptyReturnsInterface::class,
             Invalid\EmptyReturnsInterface::class . '::users(): #[Returns] needs a non-empty type.',
         ];
+        yield '#[Field] without #[FormUrlEncoded]' => [
+            Invalid\FieldWithoutFormInterface::class,
+            Invalid\FieldWithoutFormInterface::class . '::login(): parameter $username is a #[Field], the method needs #[FormUrlEncoded].',
+        ];
+        yield '#[Part] without #[Multipart]' => [
+            Invalid\PartWithoutMultipartInterface::class,
+            Invalid\PartWithoutMultipartInterface::class . '::upload(): parameter $file is a #[Part], the method needs #[Multipart].',
+        ];
+        yield '#[FormUrlEncoded] and #[Multipart]' => [
+            Invalid\FormAndMultipartInterface::class,
+            Invalid\FormAndMultipartInterface::class . '::login() cannot be both #[FormUrlEncoded] and #[Multipart].',
+        ];
+        yield '#[FormUrlEncoded] on GET' => [
+            Invalid\FormOnGetInterface::class,
+            Invalid\FormOnGetInterface::class . '::login(): #[FormUrlEncoded] is not allowed on a GET request.',
+        ];
+        yield '#[Multipart] on HEAD' => [
+            Invalid\MultipartOnHeadInterface::class,
+            Invalid\MultipartOnHeadInterface::class . '::upload(): #[Multipart] is not allowed on a HEAD request.',
+        ];
+        yield '#[Body] on a form' => [
+            Invalid\BodyOnFormInterface::class,
+            Invalid\BodyOnFormInterface::class . '::login(): parameter $body: #[Body] is not allowed on a #[FormUrlEncoded] method.',
+        ];
+        yield 'form without field' => [
+            Invalid\FormWithoutFieldInterface::class,
+            Invalid\FormWithoutFieldInterface::class . '::login() is #[FormUrlEncoded] but has no #[Field] parameter.',
+        ];
+        yield 'multipart without part' => [
+            Invalid\MultipartWithoutPartInterface::class,
+            Invalid\MultipartWithoutPartInterface::class . '::upload() is #[Multipart] but has no #[Part] parameter.',
+        ];
+        yield '#[QueryMap] not an array' => [
+            Invalid\QueryMapNotArrayInterface::class,
+            Invalid\QueryMapNotArrayInterface::class . '::search(): parameter $filters is a #[QueryMap] and must accept an array.',
+        ];
+        yield '#[HttpClient] with an empty base URL' => [
+            Invalid\EmptyBaseUrlInterface::class,
+            Invalid\EmptyBaseUrlInterface::class . ': #[HttpClient] has an empty base URL.',
+        ];
+        yield '#[HttpClient] with an invalid error decoder' => [
+            Invalid\BadErrorDecoderInterface::class,
+            Invalid\BadErrorDecoderInterface::class . ': the error decoder stdClass of #[HttpClient] is not a class implementing Postino\Codec\ErrorDecoder.',
+        ];
+    }
+
+    public function testReadsFormsMultipartAndMaps(): void
+    {
+        $client = $this->reader->read(FormsClientInterface::class);
+
+        self::assertTrue($client->method('login')->formUrlEncoded);
+        self::assertFalse($client->method('login')->multipart);
+        self::assertEquals(new ParamMetadata(Field::class, 'pass word', 1, true), $client->method('login')->params[1]);
+        self::assertTrue($client->method('upload')->multipart);
+        self::assertEquals(
+            new ParamMetadata(Part::class, 'document', 0, true, 'report.csv', 'text/csv'),
+            $client->method('uploadNamed')->params[0],
+        );
+        self::assertSame(QueryMap::class, $client->method('search')->params[1]->kind);
+        self::assertSame(HeaderMap::class, $client->method('headers')->params[0]->kind);
+        self::assertSame(HeaderMap::class, $client->method('untypedHeaders')->params[0]->kind);
+        self::assertFalse($client->method('search')->formUrlEncoded);
+    }
+
+    public function testReadsHttpClient(): void
+    {
+        $configured = $this->reader->read(ConfiguredClientInterface::class);
+        $unconfigured = $this->reader->read(GithubClientInterface::class);
+
+        self::assertSame('https://configured.test/v1', $configured->baseUrl);
+        self::assertSame(NotFoundErrorDecoder::class, $configured->errorDecoder);
+        self::assertNull($unconfigured->baseUrl);
+        self::assertNull($unconfigured->errorDecoder);
     }
 
     /**
