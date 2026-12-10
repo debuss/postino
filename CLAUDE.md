@@ -1,0 +1,216 @@
+# Postino — declarative HTTP clients for PHP
+
+Postino turns a PHP interface annotated with attributes into a working HTTP client,
+like OpenFeign / Retrofit in the Java world. The developer writes only the interface;
+Postino generates the implementation and wires it to any PSR-18 client.
+
+```php
+interface GithubClientInterface
+{
+    #[Get('/users/{user}')]
+    public function user(#[Path] string $user): UserDto;
+
+    #[Get('/users/{user}/repos')]
+    #[Returns('list<RepoDto>')]
+    public function repos(#[Path] string $user, #[Query] ?int $per_page = null): array;
+
+    #[Post('/repos/{owner}/{repo}/issues')]
+    public function createIssue(#[Path] string $owner, #[Path] string $repo, #[Body] NewIssue $issue): IssueDto;
+}
+
+$github = $factory->create(GithubClientInterface::class, 'https://api.github.com', [
+    'Authorization' => 'Bearer ' . $token,
+]);
+
+$user = $github->user('debuss'); // UserDto, already hydrated
+```
+
+- Package: `debuss/postino` — repo `github.com/debuss/postino` — license MIT
+- Root namespace: `Postino\` (PSR-4, `src/`) — tests in `Postino\Tests\` (`tests/`)
+- Author: debuss — Kosmonaft.dev
+
+## Goals and non-goals
+
+- **Framework-agnostic.** Runtime dependencies are PSR interfaces only (psr/http-client,
+  psr/http-factory, psr/http-message, psr/container) plus `nette/php-generator`.
+  No Guzzle, no Symfony, no Laravel in `require`. Anything else goes in `suggest`.
+- **Typed.** Return types drive response decoding; DTO hydration is delegated to a
+  pluggable `ResponseDecoder` (Valinor adapter provided, Valinor only in `suggest`).
+- **Fast in production.** Generated classes can be cached as real files so opcache
+  handles them; `eval` is available for dev/tests/long-running workers.
+- **Small and readable.** This is also a portfolio piece: clean code over cleverness.
+- Non-goals for now: async/promises, retries, caching, rate limiting (users decorate
+  their PSR-18 client for that), OpenAPI generation.
+
+## Tech constraints
+
+- PHP `^8.2`. `declare(strict_types=1);` in every file.
+- Classes `final` by default, `readonly` where it fits. No static state except
+  pure helpers.
+- Code style: PER Coding Style 2.0.
+- PHPStan level `max` must pass on `src/` (tests at least level 6). Use generics
+  (`@template T of object`, `@param class-string<T>`, `@return T`) so that
+  `$factory->create(Foo::class, ...)` is typed as `Foo` for users.
+- PHPUnit 11. Dev deps: `phpunit/phpunit`, `phpstan/phpstan`, `nyholm/psr7`,
+  `cuyz/valinor`. Tests use a hand-written fake PSR-18 client that records requests
+  and returns queued responses — no network.
+- Composer scripts: `composer test`, `composer stan`, `composer check` (both).
+
+## Architecture
+
+```
+src/
+  Attribute/
+    HttpMethod.php        abstract: string $path, abstract verb(): string
+    Get, Post, Put, Patch, Delete, Head, Options   (#[Attribute(TARGET_METHOD)] each)
+    Param.php             abstract: ?string $name = null
+    Path, Query, Header, Body                       (#[Attribute(TARGET_PARAMETER)] each)
+    Headers.php           array<string,string>, TARGET_CLASS|TARGET_METHOD, static headers
+    Returns.php           string $type, e.g. 'list<RepoDto>' (needed when return type is array)
+  Metadata/
+    MethodMetadata.php    verb, path, params (position => ParamMetadata), headers, returnType
+    ParamMetadata.php     kind (class-string<Param>), name, position, nullable
+    ClientMetadata.php    interface name, headers, array<string, MethodMetadata>
+    MetadataReader.php    Reflection -> ClientMetadata, with validation (see below)
+  Generator/
+    ClientGenerator.php   interface -> PHP source of the implementation (nette/php-generator)
+    ClassNamer.php        interface FQCN -> generated FQCN
+  Loader/
+    ClassLoader.php       interface: load(string $class, string $code): void
+    EvalLoader.php
+    FileCacheLoader.php   one file per class, atomic write (tmp + rename), regenerates when
+                          the interface file is newer than the cached file
+  Runtime/
+    Invoker.php           builds the PSR-7 request, sends it, checks status, decodes
+    RequestBuilder.php    path placeholders, query, headers, body
+  Codec/
+    BodyEncoder.php       interface: encode(mixed): array{string $contentType, string $body}
+    JsonBodyEncoder.php   default (JSON_THROW_ON_ERROR; objects via public props / JsonSerializable)
+    ResponseDecoder.php   interface: decode(ResponseInterface, string $type): mixed
+    JsonResponseDecoder.php  default: scalars, array, mixed, null/void; throws a clear
+                          exception for class types telling the user to plug a hydrating decoder
+    ValinorResponseDecoder.php  adapter for cuyz/valinor (TreeMapper), supports 'list<Foo>' etc.
+  Exception/
+    PostinoException.php          interface, implemented by all exceptions below
+    InvalidClientDefinition.php   bad interface (missing attribute, unknown placeholder...)
+    HttpException.php             abstract, holds request + response
+    ClientException.php (4xx), ServerException.php (5xx)
+    DecodingFailed.php
+  ClientFactory.php       entry point, see below
+```
+
+### Generated code
+
+The generated class is deliberately dumb: it copies each method signature from the
+interface and delegates to the `Invoker`. All logic lives in normal, tested classes.
+
+```php
+namespace Postino\Generated\App\Clients;
+
+final class GithubClient implements \App\Clients\GithubClientInterface
+{
+    public function __construct(private \Postino\Runtime\Invoker $invoker) {}
+
+    public function user(string $user): \App\Dto\UserDto
+    {
+        return $this->invoker->invoke('user', [$user]);
+    }
+}
+```
+
+- Naming: `Postino\Generated\` + interface FQCN, with a trailing `Interface` suffix stripped.
+  (The docs recommend the `FooInterface` naming for client interfaces, PSR style.)
+- Use `Nette\PhpGenerator\Method::from([$interface, $name])` to copy signatures (types,
+  unions, nullables, defaults, variadics, by-ref), then strip attributes from the method
+  and its parameters, then set the body.
+- Pass arguments as an explicit array built from parameter names. **Never use
+  `func_get_args()`**: it drops optional parameters that were not passed.
+- `void` and `never` return types: no `return` in the body.
+
+### ClientFactory
+
+```php
+final class ClientFactory
+{
+    public function __construct(
+        ClientInterface $httpClient,
+        RequestFactoryInterface $requestFactory,
+        StreamFactoryInterface $streamFactory,
+        ?ResponseDecoder $decoder = null,     // default JsonResponseDecoder
+        ?BodyEncoder $encoder = null,         // default JsonBodyEncoder
+        ?ClassLoader $loader = null,          // default EvalLoader
+        ?MetadataReader $reader = null,
+        ?ClientGenerator $generator = null,
+    ) {}
+
+    /** @template T of object @param class-string<T> $interface @return T */
+    public function create(string $interface, string $baseUrl, array $headers = []): object;
+}
+```
+
+- Reflection + generation happen at most once per interface per process
+  (`class_exists($generated, false)` check, metadata memoized in the factory).
+- `create()` throws `InvalidClientDefinition` if `$interface` is not an interface.
+
+### Request building rules
+
+- URL = `rtrim(baseUrl, '/')` + path (path must start with `/`).
+- `#[Path]`: replaces `{name}`, value `rawurlencode`d. Accepts scalars, `Stringable`,
+  backed enums.
+- `#[Query]`: `null` values are omitted. Arrays allowed (`http_build_query`, RFC 3986).
+  Backed enums use their value, bools become `true`/`false` strings.
+- `#[Header]`: `null` omitted. Header precedence: factory headers < interface `#[Headers]`
+  < method `#[Headers]` < `#[Header]` params.
+- `#[Body]`: at most one per method, encoded by the `BodyEncoder`, which sets
+  `Content-Type` unless a header already set it. Not allowed on GET/HEAD.
+- Parameter `name` defaults to the PHP parameter name.
+
+### Response rules
+
+- Status >= 400: throw `ClientException` (4xx) or `ServerException` (5xx), both
+  exposing `getRequest()` / `getResponse()`, message includes method, URL and status.
+- Return type resolution, in order:
+  1. `void` → `null` (body ignored)
+  2. `Psr\Http\Message\ResponseInterface` → raw response, **no** status check
+  3. `#[Returns('...')]` present → that type string passed to the decoder
+  4. otherwise the declared return type (nullable allowed; empty body + nullable → `null`)
+- `array` return type without `#[Returns]` is allowed and decodes to a plain array.
+
+### Validation (MetadataReader → InvalidClientDefinition)
+
+Fail early, at generation time, with messages naming `Interface::method()` and the parameter:
+
+- method without an HTTP attribute, or with more than one
+- parameter without a Postino parameter attribute
+- `{placeholder}` without a matching `#[Path]`, or `#[Path]` without a placeholder
+- more than one `#[Body]`, or `#[Body]` on GET/HEAD
+- union / intersection return types (except `T|null`)
+- static methods on the interface
+
+## Milestones
+
+- **M1 — Core.** composer.json, attributes, metadata reader + validation, generator,
+  EvalLoader, Invoker/RequestBuilder, JSON encoder/decoder, exceptions, ClientFactory,
+  full test suite, PHPStan max green.
+- **M2 — Production & typing.** FileCacheLoader, `#[Returns]`, ValinorResponseDecoder,
+  `#[Headers]` on interface/method, README (quick start, attributes reference, loaders,
+  error handling, testing your code by mocking the interface), GitHub Actions CI
+  (PHP 8.2/8.3/8.4: tests + stan), `.gitattributes` export-ignore.
+- **M3 — Build step & DI (later).** CLI `vendor/bin/postino generate <dir> <out>` that scans
+  interfaces and writes classes for Composer's classmap; `#[HttpClient(baseUrl: ...)]` on the
+  interface + a PSR-11 delegate container that builds any annotated interface on demand;
+  optional: generator emitting the request-building code inline (zero Reflection at runtime).
+- **M4 — Extras (maybe).** `#[FormUrlEncoded]` + `#[Field]`, multipart, `#[QueryMap]`/`#[HeaderMap]`,
+  per-client error decoder (Feign's `ErrorDecoder`).
+
+## Working rules for agents
+
+- Run `composer check` before declaring anything done; never leave failing tests or
+  PHPStan errors behind. Do not lower the PHPStan level or add baseline entries to get green.
+- Every behaviour in "Request building rules", "Response rules" and "Validation" has a test.
+  Tests define small client interfaces in `tests/Fixtures/`.
+- Test both loaders: the same end-to-end suite runs once with `EvalLoader` and once with
+  `FileCacheLoader` (temp dir, cleaned up).
+- Keep public API small: anything not meant for users is `@internal`.
+- Don't add runtime dependencies without updating this file and explaining why.
+- Commit messages: Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).

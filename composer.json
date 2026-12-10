@@ -1,0 +1,58 @@
+{
+    "name": "debuss/postino",
+    "description": "Declarative HTTP clients for PHP: write an attribute-annotated interface, get a PSR-18 powered implementation.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["http", "http-client", "psr-18", "declarative", "feign", "retrofit", "attributes", "rest"],
+    "homepage": "https://github.com/debuss/postino",
+    "authors": [
+        {
+            "name": "debuss",
+            "homepage": "https://kosmonaft.dev"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "nette/php-generator": "^4.1",
+        "psr/http-client": "^1.0",
+        "psr/http-factory": "^1.0",
+        "psr/http-message": "^1.1 || ^2.0"
+    },
+    "require-dev": {
+        "cuyz/valinor": "^1.12 || ^2.0",
+        "nyholm/psr7": "^1.8",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^11.0"
+    },
+    "suggest": {
+        "cuyz/valinor": "To hydrate DTOs from responses with ValinorResponseDecoder",
+        "nyholm/psr7": "A lightweight PSR-7/PSR-17 implementation",
+        "guzzlehttp/guzzle": "A PSR-18 HTTP client",
+        "symfony/http-client": "A PSR-18 HTTP client (via Psr18Client)"
+    },
+    "autoload": {
+        "psr-4": {
+            "Postino\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Postino\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "stan": [
+            "phpstan analyse -c phpstan.neon --no-progress --memory-limit=1G",
+            "phpstan analyse -c phpstan-tests.neon --no-progress --memory-limit=1G"
+        ],
+        "check": [
+            "@test",
+            "@stan"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}
