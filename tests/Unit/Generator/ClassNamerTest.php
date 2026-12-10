@@ -23,6 +23,12 @@ final class ClassNamerTest extends TestCase
         yield 'global namespace' => ['GithubInterface', 'Postino\Generated\Github'];
         yield 'suffix only stripped at the end' => ['App\InterfaceClient', 'Postino\Generated\App\InterfaceClient'];
         yield 'namespace segment untouched' => ['App\Interface\Client', 'Postino\Generated\App\Interface\Client'];
+        yield 'only the suffix' => ['App\Interface', 'Postino\Generated\App\Interface'];
+        yield 'keyword kept with its suffix' => ['App\EchoInterface', 'Postino\Generated\App\EchoInterface'];
+        yield 'keyword in another case' => ['App\ListInterface', 'Postino\Generated\App\ListInterface'];
+        yield 'reserved type name kept with its suffix' => ['App\StringInterface', 'Postino\Generated\App\StringInterface'];
+        yield 'soft reserved name kept with its suffix' => ['App\MixedInterface', 'Postino\Generated\App\MixedInterface'];
+        yield 'name starting with a keyword' => ['App\EchoServerInterface', 'Postino\Generated\App\EchoServer'];
     }
 
     #[DataProvider('names')]
