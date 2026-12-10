@@ -32,7 +32,8 @@ $user = $github->user('debuss'); // UserDto, already hydrated
 ## Goals and non-goals
 
 - **Framework-agnostic.** Runtime dependencies are PSR interfaces only (psr/http-client,
-  psr/http-factory, psr/http-message, psr/container) plus `nette/php-generator`.
+  psr/http-factory, psr/http-message, psr/container — the latter for `ClientContainer`)
+  plus `nette/php-generator`.
   No Guzzle, no Symfony, no Laravel in `require`. Anything else goes in `suggest`.
 - **Typed.** Return types drive response decoding; DTO hydration is delegated to a
   pluggable `ResponseDecoder` (Valinor adapter provided, Valinor only in `suggest`).
@@ -64,9 +65,12 @@ src/
     HttpMethod.php        abstract: string $path, abstract verb(): string
     Get, Post, Put, Patch, Delete, Head, Options   (#[Attribute(TARGET_METHOD)] each)
     Param.php             abstract: ?string $name = null
-    Path, Query, Header, Body                       (#[Attribute(TARGET_PARAMETER)] each)
+    Path, Query, Header, Body, Field, QueryMap, HeaderMap   (#[Attribute(TARGET_PARAMETER)] each)
+    Part.php              Param + ?filename, ?contentType
+    FormUrlEncoded, Multipart                       (TARGET_METHOD markers)
     Headers.php           array<string,string>, TARGET_CLASS|TARGET_METHOD, static headers
     Returns.php           string $type, e.g. 'list<RepoDto>' (needed when return type is array)
+    HttpClient.php        TARGET_CLASS: ?baseUrl, ?errorDecoder (class-string<ErrorDecoder>)
   Metadata/
     MethodMetadata.php    verb, path, params (position => ParamMetadata), headers, returnType
     ParamMetadata.php     kind (class-string<Param>), name, position, nullable
@@ -74,7 +78,9 @@ src/
     MetadataReader.php    Reflection -> ClientMetadata, with validation (see below)
   Generator/
     ClientGenerator.php   interface -> PHP source of the implementation (nette/php-generator)
-    ClassNamer.php        interface FQCN -> generated FQCN
+    ClassNamer.php        interface FQCN -> generated FQCN (suffix kept when the short name is reserved)
+    Compiler.php          build step: scans directories (PhpToken), generates one file per client
+                          interface for Composer's classmap, removes its stale files
   Loader/
     ClassLoader.php       interface: load(string $class, string $interface, Closure(): string $source): void
                           (lazy source: a fresh file cache skips generation entirely)
@@ -91,6 +97,14 @@ src/
     JsonResponseDecoder.php  default: scalars, array, mixed, null/void; throws a clear
                           exception for class types telling the user to plug a hydrating decoder
     ValinorResponseDecoder.php  adapter for cuyz/valinor (TreeMapper), supports 'list<Foo>' etc.
+    ErrorDecoder.php      interface: decode(string $method, request, response): Throwable (Feign's)
+    DefaultErrorDecoder.php  ClientException / ServerException
+  Container/
+    ClientContainer.php   PSR-11: creates once any #[HttpClient] interface or one given a base URL;
+                          error decoders resolved from an optional PSR-11 container
+  Console/
+    Application.php       @internal, no dependency: `postino generate [--namespace=] <dir>... <out>`
+                          (bin/postino finds the autoloader via $_composer_autoload_path)
   Exception/
     PostinoException.php          interface, implemented by all exceptions below
     InvalidClientDefinition.php   bad interface (missing attribute, unknown placeholder...)
@@ -98,7 +112,9 @@ src/
     ClientException.php (4xx), ServerException.php (5xx)
     DecodingFailed.php
     InvalidArgument.php           bad runtime value (array to #[Path], unencodable body...)
-    LoadingFailed.php             cache dir not writable, loader did not define the class
+    LoadingFailed.php             cache/output dir not writable, loader did not define the class
+    ClientNotFound.php            ClientContainer: NotFoundExceptionInterface
+    ClientCreationFailed.php      ClientContainer: ContainerExceptionInterface, wraps the cause
   ClientFactory.php       entry point, see below
 ```
 
@@ -151,8 +167,9 @@ final class ClientFactory
 }
 ```
 
-- Reflection + generation happen at most once per interface per process
-  (`class_exists($generated, false)` check, metadata memoized in the factory).
+- Reflection + generation happen at most once per interface per process (metadata
+  memoized in the factory). `class_exists($generated)` **with autoload**, so classes
+  generated at build time (classmap) are used before the loader.
 - `create()` throws `InvalidClientDefinition` if `$interface` is not an interface.
 
 ### Request building rules
@@ -166,12 +183,24 @@ final class ClientFactory
   < method `#[Headers]` < `#[Header]` params.
 - `#[Body]`: at most one per method, encoded by the `BodyEncoder`, which sets
   `Content-Type` unless a header already set it. Not allowed on GET/HEAD.
+- `#[QueryMap]` / `#[HeaderMap]`: array (or Traversable) with non-empty string keys; null map
+  or entries omitted; applied in parameter order with the `#[Query]` / `#[Header]` params.
+- `#[FormUrlEncoded]` + `#[Field]`: `http_build_query` RFC 1738 body, `#[Query]` value rules,
+  Content-Type `application/x-www-form-urlencoded` unless a header set it.
+- `#[Multipart]` + `#[Part]`: body built in memory, random boundary `postino-<32 hex>`,
+  Content-Type always set. StreamInterface / SplFileInfo = file part (filename from the
+  attribute, the file, else the part name; `application/octet-stream`); scalars = text part;
+  a list = one part per item. Names escaped like browsers (`"` CR LF → %22 %0D %0A).
+- Query/field arrays: null items dropped, lists reindexed.
 - Parameter `name` defaults to the PHP parameter name.
 
 ### Response rules
 
-- Status >= 400: throw `ClientException` (4xx) or `ServerException` (5xx), both
-  exposing `getRequest()` / `getResponse()`, message includes method, URL and status.
+- Status >= 400: throw what the `ErrorDecoder` returns — `create()` argument, else
+  `#[HttpClient(errorDecoder)]` (created without arguments), else the factory's, default
+  `ClientException` (4xx) / `ServerException` (5xx), both exposing `getRequest()` /
+  `getResponse()`, message includes method, URL and status.
+- Base URL: `create()` argument, else `#[HttpClient(baseUrl)]`, else InvalidClientDefinition.
 - Return type resolution, in order:
   1. `void` → `null` (body ignored); `never` → `DecodingFailed` on a successful status
   2. `Psr\Http\Message\ResponseInterface` → raw response, **no** status check
@@ -189,10 +218,17 @@ Fail early, at generation time, with messages naming `Interface::method()` and t
 - more than one `#[Body]`, or `#[Body]` on GET/HEAD
 - union / intersection return types (except `T|null`)
 - static methods on the interface
+- `#[Field]` without `#[FormUrlEncoded]`, `#[Part]` without `#[Multipart]`, both markers,
+  a marker on GET/HEAD or with `#[Body]`, a marker without field/part
+- `#[QueryMap]` / `#[HeaderMap]` whose type cannot be an array
+- `#[HttpClient]` with an empty base URL or an error decoder not implementing ErrorDecoder
 
 ## Current status
 
-M1 and M2 are done and verified: `composer check` is green on PHP 8.2 (lowest and highest
+M1 to M4 are done (0.1.0 released with M1 and M2; M3 and M4 on branch feat/m3-m4). M3/M4 were
+verified against httpbin.org (form, multipart file + text, query and header maps) and with the
+build step in a Composer project (classmap, ClientContainer, no runtime generation).
+M1 and M2 were verified: `composer check` is green on PHP 8.2 (lowest and highest
 dependencies: Valinor 1.12 and 2.x, nette/php-generator 4.1 and 4.2, psr/http-message 1.1
 and 2.0) and PHP 8.5, and a smoke test against a real API (php-http/curl-client + Valinor,
 EvalLoader and FileCacheLoader) works. Fixes made during verification:
@@ -214,7 +250,9 @@ namespace prefix (tests isolate namespaces); the factory detects generated-name 
 
 Known limitations: `#[Returns]` needs fully-qualified class names; FileCacheLoader only
 checks the interface file's mtime (not parent interfaces, not Postino upgrades); query
-arrays use PHP bracket style.
+arrays use PHP bracket style; classes generated at build time are not checked against
+their interface (regenerate on change); multipart bodies are built in memory; the
+classmap directory must exist before `composer dump-autoload`.
 
 ## Milestones
 
@@ -225,12 +263,13 @@ arrays use PHP bracket style.
   `#[Headers]` on interface/method, README (quick start, attributes reference, loaders,
   error handling, testing your code by mocking the interface), GitHub Actions CI
   (PHP 8.2 to 8.5, plus 8.2 with lowest dependencies: tests + stan), `.gitattributes` export-ignore.
-- **M3 — Build step & DI (later).** CLI `vendor/bin/postino generate <dir> <out>` that scans
-  interfaces and writes classes for Composer's classmap; `#[HttpClient(baseUrl: ...)]` on the
-  interface + a PSR-11 delegate container that builds any annotated interface on demand;
-  optional: generator emitting the request-building code inline (zero Reflection at runtime).
-- **M4 — Extras (maybe).** `#[FormUrlEncoded]` + `#[Field]`, multipart, `#[QueryMap]`/`#[HeaderMap]`,
-  per-client error decoder (Feign's `ErrorDecoder`).
+- **M3 — Build step & DI.** Done: `vendor/bin/postino generate <dir>... <out>` (Compiler +
+  Console\Application) for Composer's classmap; `#[HttpClient(baseUrl, errorDecoder)]`;
+  `ClientContainer` (PSR-11). Not done (optional): generator emitting the request-building
+  code inline (zero Reflection at runtime) — metadata is still read by Reflection.
+- **M4 — Extras.** Done: `#[FormUrlEncoded]` + `#[Field]`, `#[Multipart]` + `#[Part]`,
+  `#[QueryMap]` / `#[HeaderMap]`, `ErrorDecoder` (factory, per client, `#[HttpClient]`).
+  Ideas: `#[FieldMap]`, `#[PartMap]`, streamed multipart bodies.
 
 ## Working rules for agents
 

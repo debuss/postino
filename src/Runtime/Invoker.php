@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Postino\Runtime;
 
+use Postino\Codec\DefaultErrorDecoder;
+use Postino\Codec\ErrorDecoder;
 use Postino\Codec\ResponseDecoder;
 use Postino\Exception\DecodingFailed;
 use Postino\Exception\HttpException;
@@ -35,6 +37,7 @@ final readonly class Invoker
         private RequestBuilder $requestBuilder,
         private ClientInterface $httpClient,
         private ResponseDecoder $decoder,
+        private ErrorDecoder $errorDecoder = new DefaultErrorDecoder(),
     ) {
         // Later entries win (see RequestBuilder::build()).
         $this->headers = array_merge($headers, $metadata->headers);
@@ -43,7 +46,8 @@ final readonly class Invoker
     /**
      * @param array<int, mixed> $args the call arguments, by position
      *
-     * @throws HttpException             status >= 400 (unless the method returns ResponseInterface)
+     * @throws HttpException             status >= 400 (unless the method returns ResponseInterface), or
+     *                                   the exception of the ErrorDecoder
      * @throws DecodingFailed            the body does not match the return type, or a never method succeeded
      * @throws InvalidArgument           an argument cannot be put in the request
      * @throws ClientExceptionInterface  transport error from the PSR-18 client
@@ -59,7 +63,7 @@ final readonly class Invoker
         }
 
         if ($response->getStatusCode() >= 400) {
-            throw HttpException::fromResponse($request, $response);
+            throw $this->errorDecoder->decode($this->metadata->interface . '::' . $method, $request, $response);
         }
 
         if ($metadata->returnType === 'void') {

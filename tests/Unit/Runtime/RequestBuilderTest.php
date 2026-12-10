@@ -93,6 +93,8 @@ final class RequestBuilderTest extends TestCase
         self::assertSame('https://api.test/search', $this->uri('query', [null, null]));
         self::assertSame('https://api.test/search', $this->uri('query', []));
         self::assertSame('https://api.test/search?per-page=10', $this->uri('query', [null, 10]));
+        self::assertSame('https://api.test/search?q%5B0%5D=a&q%5B1%5D=b', $this->uri('query', [['a', null, 'b']]));
+        self::assertSame('https://api.test/search?q%5Bx%5D=a&q%5Bz%5D=b', $this->uri('query', [['x' => 'a', 'y' => null, 'z' => 'b']]));
     }
 
     /**

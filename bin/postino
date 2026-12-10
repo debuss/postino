@@ -1,0 +1,12 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// The autoloader of the project: the interfaces are loaded through it.
+$autoload = $GLOBALS['_composer_autoload_path']
+    ?? (is_file(__DIR__ . '/../../../autoload.php') ? __DIR__ . '/../../../autoload.php' : __DIR__ . '/../vendor/autoload.php');
+require $autoload;
+
+/** @var list<string> $argv */
+exit((new Postino\Console\Application())->run($argv, STDOUT, STDERR));
