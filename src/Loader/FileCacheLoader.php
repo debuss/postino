@@ -24,6 +24,10 @@ final readonly class FileCacheLoader implements ClassLoader
         $this->directory = rtrim($directory, '/\\');
     }
 
+    /**
+     * @param class-string      $interface
+     * @param Closure(): string $source
+     */
     public function load(string $class, string $interface, Closure $source): void
     {
         $file = $this->fileFor($class);

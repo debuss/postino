@@ -244,12 +244,16 @@ final class MetadataReader
     }
 
     /**
-     * @param list<ReflectionAttribute<Headers>> $attributes
+     * @param array<ReflectionAttribute<Headers>> $attributes
      *
      * @return array<string, string>
      */
     private function readHeaders(array $attributes): array
     {
-        return $attributes === [] ? [] : $attributes[0]->newInstance()->headers;
+        foreach ($attributes as $attribute) {
+            return $attribute->newInstance()->headers;
+        }
+
+        return [];
     }
 }

@@ -15,6 +15,10 @@ use Closure;
  */
 final readonly class EvalLoader implements ClassLoader
 {
+    /**
+     * @param class-string      $interface
+     * @param Closure(): string $source
+     */
     public function load(string $class, string $interface, Closure $source): void
     {
         eval($source());
