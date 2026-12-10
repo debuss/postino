@@ -181,7 +181,11 @@ final class MetadataReader
             throw new InvalidClientDefinition(sprintf('%s: parameter $%s has an empty name.', $where, $parameter->getName()));
         }
 
-        if ($attribute instanceof Path && $parameter->allowsNull()) {
+        // A null path segment makes no sense. Untyped and mixed parameters are checked at call time.
+        $type = $parameter->getType();
+        $explicitlyNullable = $type !== null && $type->allowsNull()
+            && !($type instanceof ReflectionNamedType && $type->getName() === 'mixed');
+        if ($attribute instanceof Path && $explicitlyNullable) {
             throw new InvalidClientDefinition(sprintf(
                 '%s: parameter $%s is a #[Path] and cannot be nullable.',
                 $where,
