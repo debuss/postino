@@ -36,7 +36,7 @@ $user = $github->user('debuss'); // UserDto, already hydrated
 ## Installation
 
 ```bash
-composer require debuss/postino
+composer require debuss-a/postino
 ```
 
 Postino needs a PSR-18 client and PSR-17 factories. Any implementation works, for example
@@ -92,7 +92,8 @@ Header precedence, lowest first: factory headers, interface `#[Headers]`, method
 
 Resolved in this order:
 
-1. `void` (or `never`): the body is ignored, the status is still checked.
+1. `void`: the body is ignored, the status is still checked. `never`: an error status
+   throws as usual, and a successful one throws a `DecodingFailed`.
 2. `Psr\Http\Message\ResponseInterface`: the raw response, **without** status check.
 3. `#[Returns('...')]`: that type is passed to the decoder.
 4. The declared return type. If it is nullable and the body is empty, the method returns `null`.
@@ -211,13 +212,18 @@ $factory = new ClientFactory($http, $psr17, $psr17, decoder: new ValinorResponse
 ```
 
 By default, JSON keys that your DTO does not declare are ignored (APIs usually return
-more fields than you need). Pass your own mapper to configure Valinor:
+more fields than you need), and permissive types such as `mixed` are accepted (a method
+returning a plain `array` needs them). Pass your own mapper to configure Valinor:
 
 ```php
 use CuyZ\Valinor\MapperBuilder;
 
 $decoder = new ValinorResponseDecoder(
-    (new MapperBuilder())->allowSuperfluousKeys()->supportDateFormats('Y-m-d')->mapper(),
+    (new MapperBuilder())
+        ->allowSuperfluousKeys()
+        ->allowPermissiveTypes()
+        ->supportDateFormats('Y-m-d')
+        ->mapper(),
 );
 ```
 

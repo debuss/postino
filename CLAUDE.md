@@ -25,7 +25,7 @@ $github = $factory->create(GithubClientInterface::class, 'https://api.github.com
 $user = $github->user('debuss'); // UserDto, already hydrated
 ```
 
-- Package: `debuss/postino` — repo `github.com/debuss/postino` — license MIT
+- Package: `debuss-a/postino` (Packagist vendor `debuss-a`) — repo `github.com/debuss/postino` — license MIT
 - Root namespace: `Postino\` (PSR-4, `src/`) — tests in `Postino\Tests\` (`tests/`)
 - Author: debuss — Kosmonaft.dev
 
@@ -173,7 +173,7 @@ final class ClientFactory
 - Status >= 400: throw `ClientException` (4xx) or `ServerException` (5xx), both
   exposing `getRequest()` / `getResponse()`, message includes method, URL and status.
 - Return type resolution, in order:
-  1. `void` → `null` (body ignored)
+  1. `void` → `null` (body ignored); `never` → `DecodingFailed` on a successful status
   2. `Psr\Http\Message\ResponseInterface` → raw response, **no** status check
   3. `#[Returns('...')]` present → that type string passed to the decoder
   4. otherwise the declared return type (nullable allowed; empty body + nullable → `null`)
@@ -192,22 +192,22 @@ Fail early, at generation time, with messages naming `Interface::method()` and t
 
 ## Current status
 
-M1 and M2 are written (src/, tests/, README, CI) but **have never been run**: the first
-session had no Packagist access, so there is no vendor/. Every file passes `php -l`, and
-MetadataReader / RequestBuilder / JsonResponseDecoder were exercised with stubs. Generator,
-loaders, Invoker, ClientFactory and the Valinor adapter are unexecuted.
-
-Next agent, first task: `composer install && composer check`, then fix what breaks. These
-library APIs were written from memory, check them against vendor/ first:
-- nette/php-generator: `Method::from()`, `setAttributes([])` on methods and parameters,
-  `setAbstract(false)`, `addPromotedParameter()->setPrivate()->setReadOnly()->setType()`,
-  `PsrPrinter::printNamespace()`
-- Valinor: `MapperBuilder::allowSuperfluousKeys()->mapper()`, `TreeMapper::map()`,
-  `MappingError`, and `supportDateFormats()` mentioned in the README
+M1 and M2 are done and verified: `composer check` is green on PHP 8.2 (lowest and highest
+dependencies: Valinor 1.12 and 2.x, nette/php-generator 4.1 and 4.2, psr/http-message 1.1
+and 2.0) and PHP 8.5, and a smoke test against a real API (php-http/curl-client + Valinor,
+EvalLoader and FileCacheLoader) works. Fixes made during verification:
+- `never` methods: a successful response throws `DecodingFailed` (PHP would otherwise raise
+  a TypeError, a never method cannot return); metadata keeps `never` distinct from `void`.
+- `MetadataReader::read()` reports "does not exist" vs "is not an interface"; the factory
+  delegates that check to it.
+- `ValinorResponseDecoder` enables `allowPermissiveTypes()` by default: Valinor 1 rejects
+  `mixed` (a plain `array` return type) otherwise.
+- Generated methods drop the interface docblocks (relative names would resolve against the
+  generated namespace).
 
 Deliberate choices beyond the spec above: psr/container is not required until M3; extra
 validations (path must start with `/`, `#[Path]` not nullable, a placeholder bound once,
-one Postino attribute per parameter, non-empty `#[Returns]`); `never` handled like `void`;
+one Postino attribute per parameter, non-empty `#[Returns]`);
 null `#[Body]` sends no body; generated source declares strict_types; ClassNamer takes a
 namespace prefix (tests isolate namespaces); the factory detects generated-name collisions
 (`Foo` vs `FooInterface`); the Valinor decoder ignores superfluous keys by default.
@@ -224,7 +224,7 @@ arrays use PHP bracket style.
 - **M2 — Production & typing.** FileCacheLoader, `#[Returns]`, ValinorResponseDecoder,
   `#[Headers]` on interface/method, README (quick start, attributes reference, loaders,
   error handling, testing your code by mocking the interface), GitHub Actions CI
-  (PHP 8.2/8.3/8.4: tests + stan), `.gitattributes` export-ignore.
+  (PHP 8.2 to 8.5, plus 8.2 with lowest dependencies: tests + stan), `.gitattributes` export-ignore.
 - **M3 — Build step & DI (later).** CLI `vendor/bin/postino generate <dir> <out>` that scans
   interfaces and writes classes for Composer's classmap; `#[HttpClient(baseUrl: ...)]` on the
   interface + a PSR-11 delegate container that builds any annotated interface on demand;
