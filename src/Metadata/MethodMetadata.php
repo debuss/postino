@@ -14,7 +14,7 @@ final readonly class MethodMetadata
      * @param array<string, string>     $headers    method-level #[Headers]
      * @param string                    $returnType type handed to the decoder: the #[Returns] type if any,
      *                                              otherwise the declared return type ("?Foo" when nullable),
-     *                                              "void" for void/never, "mixed" when undeclared
+     *                                              "void" or "never", "mixed" when undeclared
      * @param bool                      $nullable   whether the declared return type accepts null
      */
     public function __construct(

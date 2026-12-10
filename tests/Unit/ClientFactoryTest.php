@@ -74,7 +74,7 @@ final class ClientFactoryTest extends TestCase
     public function testRejectsAnUnknownName(): void
     {
         $this->expectException(InvalidClientDefinition::class);
-        $this->expectExceptionMessage('App\Missing is not an interface.');
+        $this->expectExceptionMessage('App\Missing does not exist.');
 
         // @phpstan-ignore argument.type (deliberately wrong input)
         $this->factory($this->namespace())->create('App\Missing', 'https://api.test');

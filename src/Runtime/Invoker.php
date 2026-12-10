@@ -44,7 +44,7 @@ final readonly class Invoker
      * @param array<int, mixed> $args the call arguments, by position
      *
      * @throws HttpException             status >= 400 (unless the method returns ResponseInterface)
-     * @throws DecodingFailed            the body does not match the return type
+     * @throws DecodingFailed            the body does not match the return type, or a never method succeeded
      * @throws InvalidArgument           an argument cannot be put in the request
      * @throws ClientExceptionInterface  transport error from the PSR-18 client
      */
@@ -64,6 +64,17 @@ final readonly class Invoker
 
         if ($metadata->returnType === 'void') {
             return null;
+        }
+
+        if ($metadata->returnType === 'never') {
+            throw new DecodingFailed(sprintf(
+                '%s::%s() is declared never, but %s %s answered with status %d.',
+                $this->metadata->interface,
+                $method,
+                $request->getMethod(),
+                (string) $request->getUri(),
+                $response->getStatusCode(),
+            ));
         }
 
         if ($metadata->nullable && trim((string) $response->getBody()) === '') {

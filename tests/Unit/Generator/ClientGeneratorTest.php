@@ -51,6 +51,14 @@ final class ClientGeneratorTest extends TestCase
         self::assertStringNotContainsString('<?php', self::$source);
     }
 
+    public function testMethodDocblocksAreNotCopied(): void
+    {
+        // A docblock of the interface may use names relative to its namespace.
+        self::assertStringNotContainsString('@return list<string>', self::$source);
+        self::assertStringNotContainsString('@param array<string, mixed>', self::$source);
+        self::assertFalse((new ReflectionClass($this->generatedClass()))->getMethod('tags')->getDocComment());
+    }
+
     public function testGeneratesAFinalClassImplementingTheInterface(): void
     {
         $class = new ReflectionClass($this->generatedClass());

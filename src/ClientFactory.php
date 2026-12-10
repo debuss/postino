@@ -68,19 +68,11 @@ final class ClientFactory
      */
     public function create(string $interface, string $baseUrl, array $headers = []): object
     {
-        if (!interface_exists($interface)) {
-            throw new InvalidClientDefinition(sprintf('%s is not an interface.', $interface));
-        }
-
         $metadata = $this->metadata[$interface] ??= $this->reader->read($interface);
         $class = $this->generator->className($interface);
 
         if (!class_exists($class, false)) {
-            $this->loader->load($class, $interface, fn(): string => $this->generator->generate($interface));
-
-            if (!class_exists($class, false)) {
-                throw new LoadingFailed(sprintf('The loader did not define the class %s.', $class));
-            }
+            $this->load($class, $interface);
         }
 
         $client = new $class(new Invoker(
@@ -101,5 +93,19 @@ final class ClientFactory
         }
 
         return $client;
+    }
+
+    /**
+     * @param class-string $interface
+     *
+     * @throws LoadingFailed when the loader did not define $class
+     */
+    private function load(string $class, string $interface): void
+    {
+        $this->loader->load($class, $interface, fn(): string => $this->generator->generate($interface));
+
+        if (!class_exists($class, false)) {
+            throw new LoadingFailed(sprintf('The loader did not define the class %s.', $class));
+        }
     }
 }

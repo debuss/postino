@@ -140,6 +140,16 @@ abstract class EndToEndTestCase extends TestCase
         $this->github->fail();
     }
 
+    public function testNeverMethodsThrowWhenTheServerSucceeds(): void
+    {
+        $this->http->queue(200);
+
+        $this->expectException(DecodingFailed::class);
+        $this->expectExceptionMessage(GithubClientInterface::class . '::fail() is declared never, but GET https://api.github.test/fail answered with status 200.');
+
+        $this->github->fail();
+    }
+
     public function testResponseInterfaceIsReturnedRawWithoutStatusCheck(): void
     {
         $this->http->queue(404, '{"message":"Not Found"}');

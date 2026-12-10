@@ -18,7 +18,9 @@ use Psr\Http\Message\ResponseInterface;
  * the strings given to #[Returns] such as 'list<App\Dto\Repo>' or 'array<string, int>'.
  *
  * By default the mapper ignores JSON keys the DTO does not declare (APIs usually return
- * more fields than you need). Pass your own TreeMapper to change that.
+ * more fields than you need) and accepts permissive types such as mixed, so that a method
+ * returning a plain array works with Valinor 1 and 2 alike. Pass your own TreeMapper to
+ * change that.
  */
 final readonly class ValinorResponseDecoder implements ResponseDecoder
 {
@@ -26,7 +28,10 @@ final readonly class ValinorResponseDecoder implements ResponseDecoder
 
     public function __construct(?TreeMapper $mapper = null)
     {
-        $this->mapper = $mapper ?? (new MapperBuilder())->allowSuperfluousKeys()->mapper();
+        $this->mapper = $mapper ?? (new MapperBuilder())
+            ->allowSuperfluousKeys()
+            ->allowPermissiveTypes()
+            ->mapper();
     }
 
     public function decode(ResponseInterface $response, string $type): mixed

@@ -14,7 +14,6 @@ use Postino\Exception\InvalidClientDefinition;
 use Psr\Http\Message\ResponseInterface;
 use ReflectionAttribute;
 use ReflectionClass;
-use ReflectionException;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionParameter;
@@ -36,15 +35,16 @@ final class MetadataReader
      */
     public function read(string $interface): ClientMetadata
     {
-        try {
-            $class = new ReflectionClass($interface);
-        } catch (ReflectionException $e) {
-            throw new InvalidClientDefinition(sprintf('%s does not exist.', $interface), 0, $e);
+        if (!interface_exists($interface)) {
+            throw new InvalidClientDefinition(sprintf(
+                class_exists($interface) || enum_exists($interface) || trait_exists($interface)
+                    ? '%s is not an interface.'
+                    : '%s does not exist.',
+                $interface,
+            ));
         }
 
-        if (!$class->isInterface()) {
-            throw new InvalidClientDefinition(sprintf('%s is not an interface.', $interface));
-        }
+        $class = new ReflectionClass($interface);
 
         $methods = [];
         foreach ($class->getMethods() as $method) {
@@ -219,7 +219,7 @@ final class MetadataReader
         $nullable = $type->allowsNull();
 
         if ($name === 'void' || $name === 'never') {
-            return ['void', false];
+            return [$name, false];
         }
 
         if (strcasecmp(ltrim($name, '\\'), ResponseInterface::class) === 0) {

@@ -106,7 +106,7 @@ final class MetadataReaderTest extends TestCase
         yield 'plain array' => ['rateLimit', 'array', false];
         yield 'scalar' => ['zen', 'string', false];
         yield 'void' => ['star', 'void', false];
-        yield 'never' => ['fail', 'void', false];
+        yield 'never' => ['fail', 'never', false];
     }
 
     #[DataProvider('returnTypes')]
@@ -154,6 +154,15 @@ final class MetadataReaderTest extends TestCase
         $this->expectExceptionMessage(NotAnInterface::class . ' is not an interface.');
 
         $this->reader->read(NotAnInterface::class);
+    }
+
+    public function testRejectsAMissingInterface(): void
+    {
+        $this->expectException(InvalidClientDefinition::class);
+        $this->expectExceptionMessage('App\Missing does not exist.');
+
+        // @phpstan-ignore argument.type (deliberately wrong input)
+        $this->reader->read('App\Missing');
     }
 
     /**

@@ -69,6 +69,8 @@ final readonly class ClientGenerator
         // Copies the full signature: types, nullables, defaults, variadics, by-ref.
         $method = Method::from([$interface, $reflection->getName()]);
         $method->setAttributes([]);
+        // The docblock may use names relative to the interface namespace, wrong in the generated one.
+        $method->setComment(null);
         $method->setAbstract(false);
         $method->setPublic();
 
